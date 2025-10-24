@@ -1,0 +1,25 @@
+{
+  "moderators": [
+    "Tsukoon Art",
+    "Melanie Materne",
+    "Ai art Insanity",
+    "Vikas Chauhan",
+    "Julien Durand",
+    "Alessandro Manfredi",
+    "Altar Erbas",
+    "Nick Frei"
+  ],
+  "weighting_system": {
+    "1": 4,
+    "2": 3,
+    "3": 2,
+    "4": 1,
+    "5": 1,
+    "6": 1,
+    "7": 1,
+    "8": 1,
+    "9": 1,
+    "10": 1
+  },
+  "max_participants": 10
+}

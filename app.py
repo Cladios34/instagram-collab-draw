@@ -3,9 +3,64 @@ import random
 import pandas as pd
 from datetime import datetime
 import re
+import json
+import os
+from pathlib import Path
 
 # Page configuration
 st.set_page_config(page_title="Instagram Collaboration Random Draw", layout="wide")
+
+# Data persistence functions
+DATA_DIR = Path("data")
+PARTICIPANTS_FILE = DATA_DIR / "participants.json"
+HISTORY_FILE = DATA_DIR / "history.json"
+CONFIG_FILE = Path("config.json")
+
+def ensure_data_directory():
+    """Create data directory if it doesn't exist"""
+    DATA_DIR.mkdir(exist_ok=True)
+
+def load_config():
+    """Load configuration from JSON file"""
+    if CONFIG_FILE.exists():
+        with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return {"moderators": [
+        "Tsukoon Art",
+        "Melanie Materne",
+        "Ai art Insanity",
+        "Vikas Chauhan",
+        "Julien Durand",
+        "Alessandro Manfredi",
+        "Altar Erbas",
+        "Nick Frei"
+    ]}
+
+def save_participants(participants):
+    """Save participants to JSON file"""
+    ensure_data_directory()
+    with open(PARTICIPANTS_FILE, 'w', encoding='utf-8') as f:
+        json.dump(participants, f, indent=2, ensure_ascii=False)
+
+def load_participants():
+    """Load participants from JSON file"""
+    if PARTICIPANTS_FILE.exists():
+        with open(PARTICIPANTS_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return []
+
+def save_history(history):
+    """Save draw history to JSON file"""
+    ensure_data_directory()
+    with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
+        json.dump(history, f, indent=2, ensure_ascii=False)
+
+def load_history():
+    """Load draw history from JSON file"""
+    if HISTORY_FILE.exists():
+        with open(HISTORY_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return []
 
 # Custom CSS for better styling
 st.markdown("""
@@ -66,17 +121,9 @@ st.markdown("""
 st.title("🎲 Instagram Collaboration Random Draw")
 st.markdown("### Monthly selection for an Instagram collaboration with Aurélien or Anthony")
 
-# List of moderators (participants to mark)
-MODERATORS = [
-    "Tsukoon Art",
-    "Melanie Materne",
-    "Ai art Insanity",
-    "Vikas Chauhan",
-    "Julien Durand",
-    "Alessandro Manfredi",
-    "Altar Erbas",
-    "Nick Frei"
-]
+# Load configuration
+config = load_config()
+MODERATORS = config.get("moderators", [])
 
 # Display weighting system
 st.markdown("### 🎟️ Weighting System")
@@ -90,44 +137,106 @@ st.markdown("""
 # Warning about moderators
 st.warning("⚠️ Moderators are excluded from the draw and cannot win.", icon="⚠️")
 
-# Session state initialization
+# Session state initialization with persistence
 if 'participants' not in st.session_state:
-    st.session_state['participants'] = []
+    st.session_state['participants'] = load_participants()
 if 'draws' not in st.session_state:
-    st.session_state['draws'] = []
+    st.session_state['draws'] = load_history()
+if 'initialized' not in st.session_state:
+    st.session_state['initialized'] = True
 
 def parse_leaderboard(text):
-    # Split the text into lines and remove empty lines
-    lines = [line.strip() for line in text.split('\n') if line.strip()]
-    
+    """
+    Parse leaderboard text with improved regex matching.
+    Supports multiple formats:
+    - Line by line: rank, name, points
+    - Single line: rank name +points
+    """
     participants = []
+    lines = [line.strip() for line in text.split('\n') if line.strip()]
+
+    # Try to match complete entries on single lines first
+    # Format: "1 Name +123" or "1. Name +123"
+    single_line_pattern = r'^(\d+)\.?\s+(.+?)\s+\+?(\d+)$'
+
+    for line in lines:
+        match = re.match(single_line_pattern, line)
+        if match:
+            rank, name, points = match.groups()
+            rank = int(rank)
+            points = int(points)
+            if 1 <= rank <= 10:
+                participants.append((name.strip(), rank, points))
+
+    # If single-line parsing found results, return them
+    if participants:
+        return participants
+
+    # Otherwise, fall back to multi-line parsing
     current_rank = None
     current_name = None
     current_points = None
-    
+
     for line in lines:
         # Skip the header line
-        if line == "Leaderboard (30-day)":
+        if "Leaderboard" in line or "leaderboard" in line:
             continue
-            
+
         # If line is a number between 1 and 10, it's a rank
-        if line.isdigit() and 1 <= int(line) <= 10:
-            current_rank = int(line)
-        # If line starts with +, it's a score
-        elif line.startswith('+'):
+        if line.replace('.', '').isdigit() and 1 <= int(line.replace('.', '')) <= 10:
+            current_rank = int(line.replace('.', ''))
+        # If line starts with + or is just digits (points)
+        elif line.startswith('+') or (line.isdigit() and int(line) >= 0):
             current_points = int(line.replace('+', ''))
             if current_rank and current_name:
                 participants.append((current_name, current_rank, current_points))
-            current_name = None
-        # Otherwise, it's a name
-        else:
+                current_name = None
+        # Otherwise, it's a name (but not a small number that looks like a rank)
+        elif not (line.isdigit() and int(line) <= 10):
             current_name = line
-            
+
     # Add the last participant if needed
     if current_rank and current_name and current_points is not None:
         participants.append((current_name, current_rank, current_points))
-        
+
     return participants
+
+def validate_participant(name, rank, points, existing_participants):
+    """
+    Validate participant data before adding.
+    Returns (is_valid, error_message)
+    """
+    # Check if name is empty
+    if not name or not name.strip():
+        return False, "Le nom ne peut pas être vide"
+
+    # Check if name is a moderator
+    if name in MODERATORS:
+        return False, "Les modérateurs ne peuvent pas être ajoutés au tirage"
+
+    # Check if name already exists
+    existing_names = [p[0] for p in existing_participants]
+    if name in existing_names:
+        return False, f"Le participant '{name}' existe déjà"
+
+    # Check if rank is valid
+    if rank < 1 or rank > 10:
+        return False, "Le rang doit être entre 1 et 10"
+
+    # Check if rank is already taken
+    existing_ranks = [p[1] for p in existing_participants]
+    if rank in existing_ranks:
+        return False, f"La position {rank} est déjà prise"
+
+    # Check if points are non-negative
+    if points < 0:
+        return False, "Les points ne peuvent pas être négatifs"
+
+    # Check max participants
+    if len(existing_participants) >= 10:
+        return False, "Maximum 10 participants autorisés"
+
+    return True, ""
 
 # Create two columns
 col1, col2 = st.columns(2)
@@ -147,8 +256,17 @@ with col1:
         if leaderboard_text:
             participants = parse_leaderboard(leaderboard_text)
             if len(participants) > 0:
-                st.session_state['participants'] = participants
-                st.success(f"Successfully imported {len(participants)} participants!")
+                # Filter out moderators
+                valid_participants = [(name, rank, points) for name, rank, points in participants if name not in MODERATORS]
+                excluded_count = len(participants) - len(valid_participants)
+
+                st.session_state['participants'] = valid_participants
+                save_participants(valid_participants)  # Save to file
+
+                success_msg = f"Successfully imported {len(valid_participants)} participants!"
+                if excluded_count > 0:
+                    success_msg += f" ({excluded_count} moderators excluded)"
+                st.success(success_msg)
                 st.rerun()
             else:
                 st.error("No valid participants found in the text. Please check the format.")
@@ -160,20 +278,16 @@ with col1:
         rank = st.number_input("Ranking position", min_value=1, max_value=10, value=1)
         points = st.number_input("Points", min_value=0, value=0)
         submitted = st.form_submit_button("Add")
-        
+
         if submitted and name:
-            if name in MODERATORS:
-                st.error("Moderators cannot be added to the draw!")
+            is_valid, error_msg = validate_participant(name, rank, points, st.session_state['participants'])
+            if is_valid:
+                st.session_state['participants'].append((name, rank, points))
+                save_participants(st.session_state['participants'])  # Save to file
+                st.success(f"{name} has been added at position {rank}")
+                st.rerun()
             else:
-                # Check if rank is already taken
-                existing_ranks = [p[1] for p in st.session_state['participants']]
-                if rank in existing_ranks:
-                    st.error(f"Position {rank} is already taken!")
-                elif len(st.session_state['participants']) >= 10:
-                    st.error("Maximum 10 participants allowed!")
-                else:
-                    st.session_state['participants'].append((name, rank, points))
-                    st.success(f"{name} has been added at position {rank}")
+                st.error(error_msg)
 
 with col2:
     st.markdown("### 📋 Participants List")
@@ -221,10 +335,12 @@ with col2:
                 with col_btn:
                     if st.button("🗑️", key=f"delete_{name}", help=f"Delete {name}"):
                         st.session_state['participants'] = [p for p in st.session_state['participants'] if p[0] != name]
+                        save_participants(st.session_state['participants'])  # Save to file
                         st.rerun()
-            
+
             if st.button("🗑️ Clear All"):
                 st.session_state['participants'] = []
+                save_participants([])  # Save to file
                 st.rerun()
 
 # Random draw section
@@ -248,12 +364,14 @@ if st.session_state['participants']:
             timestamp = datetime.now().strftime("%d/%m/%Y %H:%M")
             # Find winner's points
             winner_points = next(points for name, _, points in st.session_state['participants'] if name == winner)
-            st.session_state['draws'].append({
+            draw_entry = {
                 "Date": timestamp,
                 "Winner": winner,
                 "Points": winner_points,
                 "Status": "Participant"  # Always participant since moderators are excluded
-            })
+            }
+            st.session_state['draws'].append(draw_entry)
+            save_history(st.session_state['draws'])  # Save to file
             st.balloons()
             st.success(f"🎉 The winner is: **{winner}** (Points: {winner_points})")
         else:
@@ -280,4 +398,5 @@ if st.session_state['draws']:
     # Button to clear history
     if st.button("🗑️ Clear History"):
         st.session_state['draws'] = []
+        save_history([])  # Save to file
         st.rerun()
